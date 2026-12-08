@@ -412,14 +412,23 @@ fsRouter.post("/list", async (c) => {
         type: item.type ?? 0,
       }))
       const { content: pagedContent, total } = paginateItems(normalized)
+      const shareMeta = await getNearestMeta(shareRes.realPath!, c.env).catch(
+        () => null,
+      )
       return c.json({
         code: 200,
         message: "success",
         data: {
           content: pagedContent,
           total,
-          readme: shareRes.share.readme || "",
-          header: shareRes.share.header || "",
+          readme:
+            shareRes.share.readme ||
+            getReadme(shareMeta, shareRes.realPath!) ||
+            "",
+          header:
+            shareRes.share.header ||
+            getHeader(shareMeta, shareRes.realPath!) ||
+            "",
           write: false,
           write_content_bypass: false,
           provider,
@@ -629,11 +638,21 @@ fsRouter.post("/get", async (c) => {
 
       // Mapped to a real path — get with share-aware raw_url (/sd/{shareId}...)
       const shareId = reqPath.split("/").filter(Boolean)[1] || ""
-      const { item, provider } = await getItem(
+      const { item, provider, rawUrl } = await getItem(
         shareRes.realPath!,
         requestContext,
       )
       const subPath = reqPath.replace(/^\/@s\/[^/]+/, "")
+      // 若 getItem 按 canUseProxyEndpoint() 判定该文件需要同源代理（如 README.md 等
+      // text_types，避免浏览器 fetch 遇 302 跨域被 CSP connect-src 'self' / CORS 拦截），
+      // 则附加 ?proxy=true；普通大文件（如 .msi/.zip）保持不带该参数以走 302 直链。
+      const useShareProxy =
+        !item.is_dir &&
+        typeof rawUrl === "string" &&
+        (rawUrl.startsWith("/api/p/") || rawUrl.startsWith("/p/"))
+      const shareMeta = await getNearestMeta(shareRes.realPath!, c.env).catch(
+        () => null,
+      )
       return c.json({
         code: 200,
         message: "success",
@@ -647,9 +666,15 @@ fsRouter.post("/get", async (c) => {
           sign: item.sign || "",
           thumb: (item as any).thumb || "",
           type: item.type ?? 0,
-          raw_url: `/api/sd/${shareId}${subPath}`,
-          readme: shareRes.share.readme || "",
-          header: shareRes.share.header || "",
+          raw_url: `/api/sd/${shareId}${subPath}${useShareProxy ? "?proxy=true" : ""}`,
+          readme:
+            shareRes.share.readme ||
+            getReadme(shareMeta, shareRes.realPath!) ||
+            "",
+          header:
+            shareRes.share.header ||
+            getHeader(shareMeta, shareRes.realPath!) ||
+            "",
           provider,
           related: [],
           write: false,

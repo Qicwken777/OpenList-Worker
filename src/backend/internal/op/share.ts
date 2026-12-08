@@ -44,6 +44,15 @@ export async function resolveShare(
   password: string,
   envCtx?: any,
 ): Promise<ShareResolveResult> {
+  // Security(C-3): reject explicit ".." segments before normalization so
+  // traversal attempts can never escape the shared root(s).
+  const rawSegments = String(reqPath || "")
+    .replace(/\\/g, "/")
+    .split("/")
+  if (rawSegments.includes("..")) {
+    return { ok: false, error: "path not found in share" }
+  }
+
   const clean = normalize(reqPath)
   const parts = clean.split("/").filter(Boolean)
   if (parts.length < 1) {
@@ -100,11 +109,18 @@ export async function resolveShare(
   const withinShare = (p: string) =>
     allowedRoots.some((a) => p === a || p.startsWith(a === "/" ? "/" : a + "/"))
 
-  // Single-file share: one file has no sub-paths, so trailing segments are
-  // always suspicious — reject instead of concatenating them.
+  // Single-item share (could be a single file OR a single shared folder/mount):
+  // allow sub-paths inside the shared folder while enforcing withinShare().
   if (share.files.length === 1) {
-    if (rest.length > 0) return { ok: false, error: "path not found in share" }
-    return { ok: true, share, realPath: normalize(share.files[0]) }
+    const root = normalize(share.files[0])
+    if (rest.length === 0) {
+      return { ok: true, share, realPath: root }
+    }
+    const real = normalize([root, ...rest].join("/"))
+    if (!withinShare(real)) {
+      return { ok: false, error: "path not found in share" }
+    }
+    return { ok: true, share, realPath: real }
   }
 
   // Multi-file share, sub-path: match by basename
