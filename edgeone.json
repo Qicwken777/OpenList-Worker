@@ -21,11 +21,65 @@
       ]
     },
     {
+      "source": "/api/public/settings",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public,max-age=300,stale-while-revalidate=600"
+        }
+      ]
+    },
+    {
+      "source": "/api/public/archive_extensions",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public,max-age=3600"
+        }
+      ]
+    },
+    {
+      "source": "/api/public/plugins",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public,max-age=3600"
+        }
+      ]
+    },
+    {
+      "source": "/api/public/init_status",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public,max-age=3600"
+        }
+      ]
+    },
+    {
+      "source": "/api/public/media_status",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public,max-age=600"
+        }
+      ]
+    },
+    {
+      "source": "/api/public/offline_download_tools",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public,max-age=600"
+        }
+      ]
+    },
+    {
       "source": "/api/*",
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "no-cache"
+          "value": "no-store"
         }
       ]
     }
