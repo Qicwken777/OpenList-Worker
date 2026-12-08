@@ -27,13 +27,14 @@ const LANZOU_SHARE_DOMAINS = [
 /** 蓝奏云 Cookie 过期提示文案（cookie 有效期约 15 天） */
 const COOKIE_EXPIRED_MSG = "[Lanzou] Cookie 已过期或失效，请在管理后台重新填写 Cookie（有效期约 15 天）"
 
-/** 旧版分享下载页结构：相对路径 '/ajaxm.php?file=N'（带引号） */
-const LEGACY_FILE_ID_RE = /'\/ajax(?:file|m)\.php\?file=(\d+)'/
+/** 旧版分享下载页结构：相对路径 '/ajaxm.php?file=N' 或 '/ajaxfile.php?file=N'（带引号） */
+const LEGACY_FILE_ID_RE = /['"](\/ajax(?:file|m)\.php\?file=(\d+))['"]/
 
 /** 2026-10 改版：文件页将下载参数移入 /fn? 内页，接口变为 apifile 绝对地址并携带签名 */
-const FN_DOMAIN_RE = /var\s+domain[12]\s*=\s*'([^']*(?:ajaxfile|ajaxm)\.php\?file=(\d+)[^']*)'/
-const FN_SIGN_RE = /var\s+wp_sign\s*=\s*'([^']*)'/
-const FN_AJAXDATA_RE = /var\s+ajaxdata\s*=\s*'([^']*)'/
+const FN_DOMAIN_RE =
+  /var\s+domain[12]\s*=\s*['"]([^'"]*(?:ajaxfile|ajaxm)\.php\?file=(\d+)[^'"]*)['"]/
+const FN_SIGN_RE = /var\s+wp_sign\s*=\s*['"]([^'"]*)['"]/
+const FN_AJAXDATA_RE = /var\s+ajaxdata\s*=\s*['"]([^'"]*)['"]/
 
 /** 新旧结构都不匹配时的提示：说明页面可能又改版了，而不是笼统的"未找到文件 ID" */
 const UNKNOWN_SHARE_PAGE_MSG =
@@ -49,19 +50,12 @@ const UNTRUSTED_API_URL_MSG =
  * /fn 页面给出的绝对地址只允许发往蓝奏云自家域：既防止被篡改/注入的页面把
  * 服务端请求引向任意主机（SSRF / 内网探测），也保证驱动 Cookie 不会带出蓝奏云域。
  */
-const TRUSTED_API_HOST_SUFFIXES = [
-  "woozooo.com", // apifile.woozooo.com（2026-10 改版的下载接口）
-  "lanzn.com", // 蓝奏云账号分享子域（xxx.lanzn.com）
-  "lanzoui.com", // 以下为蓝奏云轮换使用的分享/接口域家族
-  "lanzouw.com",
-  "lanzoux.com",
-  "lanzouy.com",
-  "lanzou.com",
-]
+const TRUSTED_API_HOST_RE =
+  /^(?:[a-z0-9-]+\.)*(?:woozooo|lanzn|lanpv|lanpw|lanrar|lanzou[a-z]?)\.com$/
 
 /**
  * 校验 /fn 页面解析出的下载接口地址是否可信。
- * @returns 仅当协议为 https 且主机属于蓝奏云可信域（精确后缀匹配，含子域）时返回 true；
+ * @returns 仅当协议为 https 且主机属于蓝奏云可信域（精确后缀匹配，含子域与全系列 lanzou[a-z].com）时返回 true；
  *   非法 URL、非 https、loopback/私网 IP、近似域、userinfo 伪装一律 false
  */
 export function isTrustedLanzouApiUrl(raw: string): boolean {
@@ -72,10 +66,9 @@ export function isTrustedLanzouApiUrl(raw: string): boolean {
     return false
   }
   if (url.protocol !== "https:") return false
+  if (url.username || url.password) return false
   const host = url.hostname.toLowerCase()
-  return TRUSTED_API_HOST_SUFFIXES.some(
-    (s) => host === s || host.endsWith(`.${s}`),
-  )
+  return TRUSTED_API_HOST_RE.test(host)
 }
 
 /**
@@ -815,18 +808,30 @@ export class LanzouClient {
       param = htmlJsonToMap(fnCode, pageData)
       param["p"] = pwd || this.addition.share_password || ""
 
-      const fileIdMatch =
-        fnCode.match(/['"]?\/?ajax(?:file|m)\.php\?file=(\d+)['"]?/) ||
-        pageData.match(/['"]?\/?ajax(?:file|m)\.php\?file=(\d+)['"]?/) ||
-        fnCode.match(/file\s*[:=]\s*['"]?(\d+)['"]?/) ||
-        pageData.match(/file\s*[:=]\s*['"]?(\d+)['"]?/) ||
-        fnCode.match(/var\s+file_id\s*=\s*['"]?(\d+)['"]?/) ||
-        pageData.match(/var\s+file_id\s*=\s*['"]?(\d+)['"]?/)
-      const fileId = fileIdMatch ? fileIdMatch[1] : ""
-      if (!fileId) throw new Error("[Lanzou] 未找到文件 ID")
+      const fnDomainMatch =
+        fnCode.match(FN_DOMAIN_RE) || pageData.match(FN_DOMAIN_RE)
+      const exactAjaxMatch =
+        fnCode.match(LEGACY_FILE_ID_RE) || pageData.match(LEGACY_FILE_ID_RE)
+      let ajaxUrl = ""
+      if (fnDomainMatch && isTrustedLanzouApiUrl(fnDomainMatch[1])) {
+        ajaxUrl = fnDomainMatch[1]
+      } else if (exactAjaxMatch) {
+        ajaxUrl = `${shareBaseDomain}${exactAjaxMatch[1]}`
+      } else {
+        const fileIdMatch =
+          fnCode.match(/['"]?\/?ajax(?:file|m)\.php\?file=(\d+)['"]?/) ||
+          pageData.match(/['"]?\/?ajax(?:file|m)\.php\?file=(\d+)['"]?/) ||
+          fnCode.match(/file\s*[:=]\s*['"]?(\d+)['"]?/) ||
+          pageData.match(/file\s*[:=]\s*['"]?(\d+)['"]?/) ||
+          fnCode.match(/var\s+file_id\s*=\s*['"]?(\d+)['"]?/) ||
+          pageData.match(/var\s+file_id\s*=\s*['"]?(\d+)['"]?/)
+        const fileId = fileIdMatch ? fileIdMatch[1] : ""
+        if (!fileId) throw new Error("[Lanzou] 未找到文件 ID")
+        ajaxUrl = `${shareBaseDomain}/ajaxm.php?file=${fileId}`
+      }
 
       const resStr = await this.request(
-        `${shareBaseDomain}/ajaxfile.php?file=${fileId}`,
+        ajaxUrl,
         "POST",
         param,
         sharePageUrl,
@@ -874,10 +879,10 @@ export class LanzouClient {
       let resp: LanzouShareResp
       const legacyIdMatch = cleanNextPage.match(LEGACY_FILE_ID_RE)
       if (legacyIdMatch) {
-        // 旧版结构：相对路径 /ajaxm.php?file=N
+        // 旧版结构：原样保留相对路径（/ajaxm.php?file=N 或 /ajaxfile.php?file=N）
         param = htmlJsonToMap(cleanNextPage, cleanNextPage)
         resp = await this.postShareAjax(
-          `${shareBaseDomain}/ajaxfile.php?file=${legacyIdMatch[1]}`,
+          `${shareBaseDomain}${legacyIdMatch[1]}`,
           param,
           iframeFullUrl,
         )
@@ -1010,6 +1015,8 @@ export class LanzouClient {
       const bodyText = await probeRes.text()
       if (bodyText.includes("acw_sc__v2")) {
         vs = calcAcwScV2(bodyText)
+        const baseHost = safeHost(baseUrl)
+        if (baseHost && vs) this.acwMap.set(baseHost, vs)
         continue
       }
 

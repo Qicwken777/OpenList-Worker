@@ -87,6 +87,8 @@ import { CFImgBedDriver } from "../../drivers/cloudflare_imgbed/driver"
 import { GuangYaPanDriver } from "../../drivers/guangyapan/driver"
 import { AutoIndexDriver } from "../../drivers/autoindex/driver"
 import { ProtonDriveDriver } from "../../drivers/proton_drive/driver"
+import { McappxDriver } from "../../drivers/mcappx/driver"
+import { MslMcDriver } from "../../drivers/mslmc/driver"
 
 // LocalDriver is not available in Cloudflare Workers (no fs module).
 // When running in Node.js container mode, import dynamically on first use.
@@ -708,6 +710,18 @@ async function createDriver(
         console.warn("[Lanzou] failed to persist cookie:", e)
       }
     })
+    await driver.init?.()
+  } else if (normDriver === "mcappx") {
+    const addition = parseAddition(storageConfig)
+    driver = new McappxDriver(addition)
+    await driver.init?.()
+  } else if (
+    normDriver === "mslmirrors" ||
+    normDriver === "mslmc" ||
+    normDriver === "msl"
+  ) {
+    const addition = parseAddition(storageConfig)
+    driver = new MslMcDriver(addition)
     await driver.init?.()
   } else if (
     normDriver === "ctfile" ||
