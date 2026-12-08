@@ -378,9 +378,7 @@ rawRouter.get("/*", async (c) => {
   const isProxy =
     c.req.query("proxy") === "true" ||
     c.req.path.startsWith("/p") ||
-    c.req.path.startsWith("/api/p") ||
-    c.req.path.startsWith("/sd") ||
-    c.req.path.startsWith("/api/sd")
+    c.req.path.startsWith("/api/p")
 
   // /p 是「公开代理端点」：Go 会对它做 canProxy() 检查，不通过直接 403。
   // /d、/sd 不做该检查（Go 里它们走 ShouldProxy），因此这里单独判定。
@@ -475,6 +473,13 @@ rawRouter.get("/*", async (c) => {
       )
       const proxyTypes = normalizeExtList(settings.proxy_types)
       const textTypes = normalizeExtList(settings.text_types)
+      // 分享下载（/sd）对齐 Go 版：默认与 /d 一样走存储策略（支持 302 跳转），
+      // 仅当全局设置开启 force_proxy_sharing_files 时才强制代理。
+      const forceProxySharing =
+        isSharePath &&
+        (settings.force_proxy_sharing_files === true ||
+          String(settings.force_proxy_sharing_files ?? "").toLowerCase() ===
+            "true")
       const proxyOpts = {
         proxyRange: getProxyRange(resolved.storage),
         driver: resolved.storage.driver,
@@ -539,13 +544,13 @@ rawRouter.get("/*", async (c) => {
 
           if (fileItem && fileItem.raw_url) {
             // 下载模式决策：对齐 Go 的 ShouldProxy()/canProxy() + webdav_policy。
-            //   - 驱动强制代理（MustProxy）> 存储 web_proxy > /p、/sd 路径 >
+            //   - 驱动强制代理（MustProxy）> 存储 web_proxy > /p 路径（及开启 force_proxy_sharing_files 时的 /sd）>
             //     存储 webdav_policy > 驱动默认（PreferProxy）> 302_redirect
             // 存储级 webdav_policy 从此真正生效（此前该字段仅有表单、无逻辑）。
             const decision = resolveProxyDecision(
               resolved.storage,
               normDriver,
-              isProxy,
+              isProxy || forceProxySharing,
               { filename: reqPath, proxyTypes },
             )
 

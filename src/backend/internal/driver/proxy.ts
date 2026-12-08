@@ -26,7 +26,7 @@ export type ProxyMode = "302_redirect" | "use_proxy_url" | "native_proxy"
 export type ProxyPolicySource =
   | "force" // 驱动能力强制代理（MustProxy）
   | "web_proxy" // 存储级 web_proxy 开关
-  | "proxy_path" // 请求命中 /p、/sd 等代理前缀
+  | "proxy_path" // 请求命中 /p 代理前缀（或开启 force_proxy_sharing_files 时的 /sd）
   | "proxy_types" // 全局设置 proxy_types 命中的扩展名（Go: ShouldProxy 第三条）
   | "storage_policy" // 存储级 webdav_policy
   | "driver_default" // 驱动默认值（PreferProxy）
@@ -320,7 +320,7 @@ export function effectiveWebProxy(storage: any, driver: string): boolean {
  * 决策顺序（对齐 Go：强制代理 > 存储开关 > 路径 > proxy_types > 存储策略 > 直链）：
  *   1. 驱动强制代理（MustProxy，含 bunny_storage 的条件能力）→ native_proxy
  *   2. 存储级 web_proxy（未配置时取驱动默认）               → native_proxy
- *   3. 请求命中代理前缀（/p、/sd ...）                      → native_proxy
+ *   3. 请求命中代理前缀（/p，或开启 force_proxy_sharing_files 时的 /sd）→ native_proxy
  *   4. 扩展名命中全局 proxy_types（Go ShouldProxy 第三条）   → native_proxy
  *   5. 存储级 webdav_policy 已配置                          → 按配置值
  *   6. 兜底                                                 → 302_redirect
