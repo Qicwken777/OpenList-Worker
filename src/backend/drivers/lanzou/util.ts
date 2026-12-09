@@ -27,12 +27,12 @@ const LANZOU_SHARE_DOMAINS = [
 /** 蓝奏云 Cookie 过期提示文案（cookie 有效期约 15 天） */
 const COOKIE_EXPIRED_MSG = "[Lanzou] Cookie 已过期或失效，请在管理后台重新填写 Cookie（有效期约 15 天）"
 
-/** 旧版分享下载页结构：相对路径 '/ajaxm.php?file=N' 或 '/ajaxfile.php?file=N'（带引号） */
-const LEGACY_FILE_ID_RE = /['"](\/ajax(?:file|m)\.php\?file=(\d+))['"]/
+/** 旧版/新版分享下载页结构：相对路径 '/ajaxm.php?file=N'、'/ajaxfile.php?file=N' 或 '/ajaxfiles.php?file=N'（带引号） */
+const LEGACY_FILE_ID_RE = /['"](\/ajax(?:files?|m)\.php\?file=(\d+))['"]/
 
 /** 2026-10 改版：文件页将下载参数移入 /fn? 内页，接口变为 apifile 绝对地址并携带签名 */
 const FN_DOMAIN_RE =
-  /var\s+domain[12]\s*=\s*['"]([^'"]*(?:ajaxfile|ajaxm)\.php\?file=(\d+)[^'"]*)['"]/
+  /var\s+domain[12]\s*=\s*['"]([^'"]*(?:ajaxfiles?|ajaxm)\.php\?file=(\d+)[^'"]*)['"]/
 const FN_SIGN_RE = /var\s+wp_sign\s*=\s*['"]([^'"]*)['"]/
 const FN_AJAXDATA_RE = /var\s+ajaxdata\s*=\s*['"]([^'"]*)['"]/
 
@@ -361,13 +361,18 @@ export class LanzouClient {
     body?: Record<string, string>,
     customReferer?: string,
   ): Promise<string> {
+    const isKnownShareHost = (h: string) =>
+      !!h &&
+      (h === this.shareHost() ||
+        h === this.workingShareHost ||
+        LANZOU_SHARE_DOMAINS.includes(h) ||
+        (TRUSTED_API_HOST_RE.test(h) && !h.endsWith("woozooo.com")))
+
     // 若已记录工作域名，且当前 URL 属于分享域（getShareUrl 或其候选域），
-    // 则优先把 URL 切换到工作域名，确保分享页与 ajaxfile.php 同域（sign 绑定域名）。
+    // 则优先把 URL 切换到工作域名，确保分享页与 ajaxfiles.php 同域（sign 绑定域名）。
     let effectiveUrl = url
     const urlHost = safeHost(url)
-    const isShareHost =
-      urlHost === this.shareHost() ||
-      LANZOU_SHARE_DOMAINS.includes(urlHost)
+    const isShareHost = isKnownShareHost(urlHost)
     if (isShareHost && this.workingShareHost && urlHost !== this.workingShareHost) {
       effectiveUrl = targetUrlWithDomain(url, this.workingShareHost)
     }
@@ -380,16 +385,12 @@ export class LanzouClient {
 
     const tryUrl = (targetUrl: string): Promise<string> => {
       const targetHost = safeHost(targetUrl)
-      const targetIsShareDomain =
-        targetHost === this.shareHost() ||
-        LANZOU_SHARE_DOMAINS.includes(targetHost)
+      const targetIsShareDomain = isKnownShareHost(targetHost)
       // referer 必须与目标 URL 同域（蓝奏云对跨域 AJAX 返回 zt=0/403）
       let referer: string
       if (targetIsShareDomain) {
         // 分享域请求：referer 用目标域名自身（优先）或重写后的 customReferer
-        if (customReferer && LANZOU_SHARE_DOMAINS.includes(safeHost(customReferer))) {
-          referer = targetUrlWithDomain(customReferer, targetHost)
-        } else if (customReferer && safeHost(customReferer) === this.shareHost()) {
+        if (customReferer && isKnownShareHost(safeHost(customReferer))) {
           referer = targetUrlWithDomain(customReferer, targetHost)
         } else {
           referer = `${new URL(targetUrl).origin}/`
@@ -443,9 +444,12 @@ export class LanzouClient {
     referer: string,
     host: string,
   ): Promise<string> {
+    let currentUrl = url
+    let currentHost = host
+    let currentReferer = referer
     for (let retry = 0; retry < 3; retry++) {
       const headers: Record<string, string> = {
-        Referer: referer,
+        Referer: currentReferer,
         "User-Agent": this.getUserAgent(),
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         // 蓝奏云 WAF 校验 AJAX 请求必须带 X-Requested-With，否则返回 403/405
@@ -459,19 +463,19 @@ export class LanzouClient {
       // 同源或跨站 AJAX 请求按实际 Referer 设置 Origin 与 Sec-Fetch-Site
       const refOrigin = (() => {
         try {
-          return new URL(referer).origin
+          return new URL(currentReferer).origin
         } catch {
           return ""
         }
       })()
       const refHost = (() => {
         try {
-          return new URL(referer).host
+          return new URL(currentReferer).host
         } catch {
           return ""
         }
       })()
-      if (refHost && refHost === host) {
+      if (refHost && refHost === currentHost) {
         headers["Origin"] = refOrigin
         headers["Sec-Fetch-Site"] = "same-origin"
       } else if (refOrigin && method === "POST") {
@@ -480,10 +484,10 @@ export class LanzouClient {
       }
 
       let cookieStr = this.cookie
-      if (url.includes("/file/")) {
+      if (currentUrl.includes("/file/")) {
         cookieStr = (cookieStr ? cookieStr + "; " : "") + "down_ip=1"
       }
-      const acw = this.acwMap.get(host)
+      const acw = this.acwMap.get(currentHost)
       if (acw) {
         cookieStr = (cookieStr ? cookieStr + "; " : "") + `acw_sc__v2=${acw}`
       }
@@ -498,17 +502,29 @@ export class LanzouClient {
         reqBody = new URLSearchParams(body).toString()
       }
 
-      const res = await fetch(url, {
+      const res = await fetch(currentUrl, {
         method,
         headers,
         body: reqBody,
       })
 
+      const finalHost = safeHost(res.url) || currentHost
+      // 分享页域名常会 302 跳转到实际工作域（如 wwatu.lanzouv.com -> www.lanzoum.com），
+      // 记住跳转后的工作域，保证后续 filemoreajax.php / ajaxfiles.php 与 acw_sc__v2 同域。
+      if (
+        finalHost &&
+        finalHost !== currentHost &&
+        TRUSTED_API_HOST_RE.test(finalHost) &&
+        !finalHost.endsWith("woozooo.com")
+      ) {
+        this.workingShareHost = finalHost
+      }
+
       // 先处理 set-cookie（403 时 WAF 也可能下发 acw_sc__v2，必须缓存）
-      this.updateCookie(res.headers.get("set-cookie"), host)
+      this.updateCookie(res.headers.get("set-cookie"), finalHost)
 
       if (res.status === 403 || res.status === 405) {
-        const err: any = new Error(`[Lanzou] ${url} 返回 HTTP ${res.status}`)
+        const err: any = new Error(`[Lanzou] ${currentUrl} 返回 HTTP ${res.status}`)
         err.status = res.status
         throw err
       }
@@ -526,7 +542,7 @@ export class LanzouClient {
           continue
         }
         const err: any = new Error(
-          `[Lanzou] ${url} 返回 HTTP ${res.status}（多次重试仍失败）`,
+          `[Lanzou] ${currentUrl} 返回 HTTP ${res.status}（多次重试仍失败）`,
         )
         err.status = res.status
         throw err
@@ -535,7 +551,14 @@ export class LanzouClient {
       const bodyStr = await res.text()
 
       if (bodyStr.includes("acw_sc__v2")) {
-        this.acwMap.set(host, calcAcwScV2(bodyStr))
+        const solved = calcAcwScV2(bodyStr)
+        this.acwMap.set(currentHost, solved)
+        if (finalHost) this.acwMap.set(finalHost, solved)
+        if (res.url && finalHost && finalHost !== currentHost) {
+          currentUrl = res.url
+          currentHost = finalHost
+          currentReferer = `${new URL(res.url).origin}/`
+        }
         continue
       }
 
@@ -935,12 +958,14 @@ export class LanzouClient {
             throw new Error(UNKNOWN_SHARE_PAGE_MSG)
           }
           const fileIdMatch =
-            cleanNextPage.match(/['"]?\/?ajax(?:file|m)\.php\?file=(\d+)['"]?/) ||
+            cleanNextPage.match(/['"]?\/?(ajax(?:files?|m)\.php\?file=\d+)['"]?/) ||
             cleanNextPage.match(/var\s+file_id\s*=\s*['"]?(\d+)['"]?/)
-          const fileId = fileIdMatch ? fileIdMatch[1] : ""
-          if (!fileId) throw new Error(UNKNOWN_SHARE_PAGE_MSG)
+          if (!fileIdMatch) throw new Error(UNKNOWN_SHARE_PAGE_MSG)
+          const fallbackAjaxPath = fileIdMatch[1].startsWith("ajax")
+            ? `/${fileIdMatch[1]}`
+            : `/ajaxfiles.php?file=${fileIdMatch[1]}`
           resp = await this.postShareAjax(
-            `${shareBaseDomain}/ajaxfile.php?file=${fileId}`,
+            `${shareBaseDomain}${fallbackAjaxPath}`,
             param,
             iframeFullUrl,
           )
