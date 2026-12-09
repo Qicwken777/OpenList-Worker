@@ -238,19 +238,29 @@ export class LanzouClient {
     }
   }
 
-  /** 从分享页 HTML 中提取真实分享域名（iframe src / /fn? 链接 / 域名变量） */
+  /** 从分享页 HTML 中提取真实分享域名（仅接受可信蓝奏分享域，排除 woozooo/静态资源域） */
   private extractRealShareDomain(pageData: string): string {
     const candidates: string[] = []
+    const fnIframeMatch = pageData.match(
+      /<iframe[^>]*?src=["'](https?:\/\/[^"'/]+\/fn\?[^"']*)["']/i,
+    )
+    if (fnIframeMatch) candidates.push(fnIframeMatch[1])
     const iframeMatch = pageData.match(/<iframe[^>]*?src=["'](https?:\/\/[^"'/]+)/i)
     if (iframeMatch) candidates.push(iframeMatch[1])
     const fnMatch = pageData.match(/["'](https?:\/\/[^"']*?\/fn\?[^"']*)["']/i)
     if (fnMatch) candidates.push(fnMatch[1])
-    const domMatch = pageData.match(/["']?(?:dom|url)\s*[:=]\s*["']?(https?:\/\/[^"'\s]+)/i)
-    if (domMatch) candidates.push(domMatch[1])
     for (const raw of candidates) {
       try {
         const u = new URL(raw)
-        return `${u.protocol}//${u.host}`
+        const host = u.hostname.toLowerCase()
+        if (
+          TRUSTED_API_HOST_RE.test(host) &&
+          !host.endsWith("woozooo.com") &&
+          !host.startsWith("upload.") &&
+          !host.startsWith("assets.")
+        ) {
+          return `${u.protocol}//${u.host}`
+        }
       } catch {
         // 继续下一个候选
       }
@@ -446,7 +456,14 @@ export class LanzouClient {
         "Sec-Fetch-Site": "same-origin",
         Accept: "*/*",
       }
-      // 同源 AJAX 请求带 Origin（与 Referer 同域）
+      // 同源或跨站 AJAX 请求按实际 Referer 设置 Origin 与 Sec-Fetch-Site
+      const refOrigin = (() => {
+        try {
+          return new URL(referer).origin
+        } catch {
+          return ""
+        }
+      })()
       const refHost = (() => {
         try {
           return new URL(referer).host
@@ -454,8 +471,12 @@ export class LanzouClient {
           return ""
         }
       })()
-      if (refHost === host) {
-        headers["Origin"] = referer.slice(0, referer.indexOf(refHost) + refHost.length)
+      if (refHost && refHost === host) {
+        headers["Origin"] = refOrigin
+        headers["Sec-Fetch-Site"] = "same-origin"
+      } else if (refOrigin && method === "POST") {
+        headers["Origin"] = refOrigin
+        headers["Sec-Fetch-Site"] = "cross-site"
       }
 
       let cookieStr = this.cookie
@@ -851,10 +872,16 @@ export class LanzouClient {
       }
 
       fileResult.name_all = resp.inf || "download"
-      baseUrl = `${resp.dom}/file`
-      downloadUrl = `${baseUrl}/${resp.url}`
+      if (!resp.dom || !resp.url) {
+        throw new Error(
+          `[Lanzou] 下载接口未返回有效直链参数: ${JSON.stringify(resp).slice(0, 200)}`,
+        )
+      }
+      baseUrl = `${String(resp.dom).replace(/\/+$/, "")}/file`
+      downloadUrl = `${baseUrl}/${String(resp.url).replace(/^\/+/, "")}`
     } else {
       const iframeMatch =
+        pageData.match(/<iframe[^>]*?src=["']((?:https?:\/\/[^"']*)?\/fn\?[^"']+)["']/i) ||
         pageData.match(/<iframe[^>]*?src=["']([^"']+)["']/i) ||
         pageData.match(/href=["'](\/fn\?[^"']+)["']/i) ||
         pageData.match(/["'](\/fn\?[^"']+)["']/i)
@@ -897,7 +924,7 @@ export class LanzouClient {
               `${UNTRUSTED_API_URL_MSG}（host: ${safeHost(fnPage.url)}）`,
             )
           }
-          resp = await this.postShareAjax(fnPage.url, fnPage.form)
+          resp = await this.postShareAjax(fnPage.url, fnPage.form, iframeFullUrl)
         } else {
           // 兜底：页面变体（无引号 / 无前导斜杠），沿用原有宽松提取。
           // 注意：不放行裸 `file=(\d+)` / `file: 123` 这类猜测 —— 它们会在 apifile
@@ -920,8 +947,13 @@ export class LanzouClient {
         }
       }
 
-      baseUrl = `${resp.dom}/file`
-      downloadUrl = `${baseUrl}/${resp.url}`
+      if (!resp.dom || !resp.url) {
+        throw new Error(
+          `[Lanzou] 下载接口未返回有效直链参数: ${JSON.stringify(resp).slice(0, 200)}`,
+        )
+      }
+      baseUrl = `${String(resp.dom).replace(/\/+$/, "")}/file`
+      downloadUrl = `${baseUrl}/${String(resp.url).replace(/^\/+/, "")}`
 
       const nameMatch = pageData.match(
         /<title>(.+?) - 蓝奏云<\/title>|id="filenajax">(.+?)<\/div>|var filename = ['"](.+?)['"];|<div style="font-size[^>]*>([^<>]+)<\/div>|<div class="filethetext"[^>]*>([^<>]+)<\/div>/i,
@@ -950,6 +982,7 @@ export class LanzouClient {
     let realDirectUrl = downloadUrl
     let vs = ""
     let resolved = false
+    let lastProbeInfo = ""
     for (let i = 0; i < 3; i++) {
       const headers: Record<string, string> = {
         Referer: baseUrl,
@@ -1013,6 +1046,7 @@ export class LanzouClient {
       }
 
       const bodyText = await probeRes.text()
+      lastProbeInfo = `HTTP ${probeRes.status} (${safeHost(downloadUrl)}): ${bodyText.replace(/\s+/g, " ").slice(0, 120)}`
       if (bodyText.includes("acw_sc__v2")) {
         vs = calcAcwScV2(bodyText)
         const baseHost = safeHost(baseUrl)
@@ -1051,7 +1085,9 @@ export class LanzouClient {
     }
 
     if (!resolved) {
-      throw new Error("[Lanzou] 直链解析失败，请稍后重试")
+      throw new Error(
+        `[Lanzou] 直链解析失败${lastProbeInfo ? ` (${lastProbeInfo})` : ""}，请稍后重试`,
+      )
     }
 
     fileResult.url = realDirectUrl

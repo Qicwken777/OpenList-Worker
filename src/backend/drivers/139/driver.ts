@@ -231,7 +231,7 @@ export class Yun139Driver implements StorageDriver {
     newName: string,
   ): Promise<void> {
     const item = await this.get(virtualPath, physicalPath)
-    await this.client.rename(item.sign, newName)
+    await this.client.rename(item.sign, newName, item.is_dir)
   }
 
   async remove(
@@ -269,7 +269,16 @@ export class Yun139Driver implements StorageDriver {
     srcPhys: string,
     dstPhys: string,
   ): Promise<void> {
-    console.warn(`[139] move from ${srcPhys} to ${dstPhys}`)
+    const cleanSrc = this.cleanPath(srcPhys)
+    const cleanDst = this.cleanPath(dstPhys)
+    const dstParentPath =
+      cleanDst.substring(0, cleanDst.lastIndexOf("/")) || "/"
+    const srcItem = await this.get(srcDir, cleanSrc)
+    if (!srcItem.sign) {
+      throw new Error(`[139] 无法获取源文件 ID: ${cleanSrc}`)
+    }
+    const dstCatalogId = await this.resolveCatalogId(dstParentPath)
+    await this.client.move(srcItem.sign, dstCatalogId, srcItem.is_dir)
   }
 
   async copy(
@@ -279,7 +288,16 @@ export class Yun139Driver implements StorageDriver {
     srcPhys: string,
     dstPhys: string,
   ): Promise<void> {
-    console.warn(`[139] copy from ${srcPhys} to ${dstPhys}`)
+    const cleanSrc = this.cleanPath(srcPhys)
+    const cleanDst = this.cleanPath(dstPhys)
+    const dstParentPath =
+      cleanDst.substring(0, cleanDst.lastIndexOf("/")) || "/"
+    const srcItem = await this.get(srcDir, cleanSrc)
+    if (!srcItem.sign) {
+      throw new Error(`[139] 无法获取源文件 ID: ${cleanSrc}`)
+    }
+    const dstCatalogId = await this.resolveCatalogId(dstParentPath)
+    await this.client.copy(srcItem.sign, dstCatalogId, srcItem.is_dir)
   }
 
   async put(

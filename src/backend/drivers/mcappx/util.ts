@@ -79,6 +79,18 @@ function safeFileNameFromUrl(url: string): string {
 }
 
 /**
+ * 修正 MCAPPX JSON 中的 GDK 直链域名：
+ * assets*.xboxlive.cn 节点（WS CDN）会对直连返回 403 Forbidden，
+ * 替换为官方国际节点 http://assets*.xboxlive.com 可正常 200 下载。
+ */
+export function normalizeMcappxDownloadUrl(rawUrl: string): string {
+  return rawUrl.replace(
+    /^https?:\/\/(assets\d*)\.xboxlive\.cn\//i,
+    "http://$1.xboxlive.com/",
+  )
+}
+
+/**
  * 将某个版本条目的 Variations 展开为可展示/可下载的文件列表
  */
 export function buildVersionFiles(
@@ -99,10 +111,11 @@ export function buildVersionFiles(
       const val = String(metaValue || "").trim()
       if (!val) return
       const isDirectUrl = /^https?:\/\//i.test(val)
+      const normalizedVal = isDirectUrl ? normalizeMcappxDownloadUrl(val) : val
 
       let name = ""
       if (isDirectUrl) {
-        name = safeFileNameFromUrl(val)
+        name = safeFileNameFromUrl(normalizedVal)
       }
       if (!name) {
         const ext = buildType === "GDK" ? "msixvc" : "appx"
@@ -129,7 +142,7 @@ export function buildVersionFiles(
         arch,
         date: entry.Date || "",
         md5: md5 || undefined,
-        metaValue: val,
+        metaValue: normalizedVal,
         isDirectUrl,
       })
     })

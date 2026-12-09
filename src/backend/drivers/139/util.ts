@@ -948,7 +948,11 @@ export class Yun139ApiClient {
     )
   }
 
-  async rename(id: string, newName: string): Promise<void> {
+  async rename(
+    id: string,
+    newName: string,
+    isDir: boolean = true,
+  ): Promise<void> {
     if (this.isPersonalNew()) {
       await this.request("/file/update", {
         fileId: id,
@@ -958,14 +962,115 @@ export class Yun139ApiClient {
       return
     }
 
+    if (isDir) {
+      await this.request(
+        "/orchestration/personalCloud/catalog/v1.0/updateCatalogInfo",
+        {
+          catalogID: id,
+          catalogName: newName,
+          commonAccountInfo: {
+            account: this.account,
+            accountType: 1,
+          },
+        },
+      )
+    } else {
+      await this.request(
+        "/orchestration/personalCloud/content/v1.0/updateContentInfo",
+        {
+          contentID: id,
+          contentName: newName,
+          commonAccountInfo: {
+            account: this.account,
+            accountType: 1,
+          },
+        },
+      )
+    }
+  }
+
+  async move(
+    id: string,
+    dstCatalogId: string,
+    isDir: boolean,
+  ): Promise<void> {
+    if (this.isPersonalNew()) {
+      await this.request("/file/batchMove", {
+        fileIds: [id],
+        toParentFileId: dstCatalogId,
+      })
+      return
+    }
+
+    if (this.isGroup()) {
+      await this.request(
+        "/orchestration/group-rebuild/task/v1.0/createBatchOprTask",
+        {
+          taskType: 3,
+          srcType: 2,
+          srcGroupID: this.addition.cloud_id,
+          destType: 2,
+          destGroupID: this.addition.cloud_id,
+          destPath: dstCatalogId,
+          contentList: isDir ? [] : [id],
+          catalogList: isDir ? [id] : [],
+          commonAccountInfo: {
+            account: this.account,
+            accountType: 1,
+          },
+        },
+      )
+      return
+    }
+
     await this.request(
-      "/orchestration/personalCloud/catalog/v1.0/updateCatalogInfo",
+      "/orchestration/personalCloud/batchOprTask/v1.0/createBatchOprTask",
       {
-        catalogID: id,
-        catalogName: newName,
-        commonAccountInfo: {
-          account: this.account,
-          accountType: 1,
+        createBatchOprTaskReq: {
+          taskType: 3,
+          actionType: "304",
+          taskInfo: {
+            contentInfoList: isDir ? [] : [id],
+            catalogInfoList: isDir ? [id] : [],
+            newCatalogID: dstCatalogId,
+          },
+          commonAccountInfo: {
+            account: this.account,
+            accountType: 1,
+          },
+        },
+      },
+    )
+  }
+
+  async copy(
+    id: string,
+    dstCatalogId: string,
+    isDir: boolean,
+  ): Promise<void> {
+    if (this.isPersonalNew()) {
+      await this.request("/file/batchCopy", {
+        fileIds: [id],
+        toParentFileId: dstCatalogId,
+      })
+      return
+    }
+
+    await this.request(
+      "/orchestration/personalCloud/batchOprTask/v1.0/createBatchOprTask",
+      {
+        createBatchOprTaskReq: {
+          taskType: 3,
+          actionType: 309,
+          taskInfo: {
+            contentInfoList: isDir ? [] : [id],
+            catalogInfoList: isDir ? [id] : [],
+            newCatalogID: dstCatalogId,
+          },
+          commonAccountInfo: {
+            account: this.account,
+            accountType: 1,
+          },
         },
       },
     )
